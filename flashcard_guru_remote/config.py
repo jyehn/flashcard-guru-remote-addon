@@ -45,6 +45,8 @@ class RemoteConfig:
     port: int = DEFAULT_PORT
     bound_interface: str | None = None
     paired_devices: list[PairedDevice] = field(default_factory=list)
+    # Optional override for Send to GuruOwl (also overridable via GURUOWL_BASE_URL).
+    guruowl_base_url: str | None = None
 
     # ------------------------------------------------------------------
     # Persistence
@@ -55,23 +57,28 @@ class RemoteConfig:
         raw = _read_anki_config()
         if not raw:
             return cls()
+        base = raw.get("guruowl_base_url")
         return cls(
             port=int(raw.get("port", DEFAULT_PORT)),
             bound_interface=raw.get("bound_interface"),
             paired_devices=[
                 PairedDevice.from_dict(d) for d in raw.get("paired_devices", [])
             ],
+            guruowl_base_url=str(base).strip() if isinstance(base, str) and base.strip() else None,
         )
 
     def save(self) -> None:
         _write_anki_config(self.to_dict())
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "port": self.port,
             "bound_interface": self.bound_interface,
             "paired_devices": [d.to_dict() for d in self.paired_devices],
         }
+        if self.guruowl_base_url:
+            data["guruowl_base_url"] = self.guruowl_base_url
+        return data
 
     # ------------------------------------------------------------------
     # Paired device CRUD

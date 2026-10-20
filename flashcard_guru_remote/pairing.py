@@ -153,8 +153,8 @@ class QRDependencyMissing(RuntimeError):
     """Raised when the optional `qrcode` library isn't available."""
 
 
-def compute_qr_matrix(payload: PairingPayload, *, border: int = 2) -> tuple[list[list[bool]], int]:
-    """Compute the QR module matrix for a payload, no rendering library required.
+def compute_qr_matrix_from_text(data: str, *, border: int = 2) -> tuple[list[list[bool]], int]:
+    """Compute the QR module matrix for an arbitrary string.
 
     Returns ``(matrix, border)`` where ``matrix[r][c]`` is True iff the
     module at row r / column c is on. The matrix dimensions are
@@ -180,9 +180,14 @@ def compute_qr_matrix(payload: PairingPayload, *, border: int = 2) -> tuple[list
         box_size=1,
         border=border,
     )
-    qr.add_data(payload.to_json())
+    qr.add_data(data)
     qr.make(fit=True)
     return qr.modules, qr.border
+
+
+def compute_qr_matrix(payload: PairingPayload, *, border: int = 2) -> tuple[list[list[bool]], int]:
+    """Compute the QR module matrix for a LAN pairing payload."""
+    return compute_qr_matrix_from_text(payload.to_json(), border=border)
 
 
 # ---------------------------------------------------------------------------

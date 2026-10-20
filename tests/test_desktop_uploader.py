@@ -1,0 +1,232 @@
+"""Uploader against a fake inbox HTTP server."""
+from __future__ import annotations
+
+import hashlib
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+from flashcard_guru_remote.desktop.errors import DesktopApiError, UploadCancelled
+from flashcard_guru_remote.desktop.uploader import (
+    PART_SIZE,
+    DeckMeta,
+    DesktopUploader,
+)
+
+
+class _InboxState:
+    def __init__(self) -> None:
+        self.parts: dict[int, bytes] = {}
+        self.part_attempts: dict[int, int] = {}
+        self.fail_part_n: int | None = None
+        self.fail_times: int = 0  # fail this many times before succeeding
+        self.init_status = 200
+        self.init_message = "ok"
+        self.complete_called = False
+        self.received_sha = ""
+        self.package_id = "pkg-1"
+        self.forced_part_count: int | None = None
+
+
+def _make_handler(state: _InboxState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: A003
+            return
+
+        def _read_body(self) -> bytes:
+            length = int(self.headers.get("Content-Length") or 0)
+            return self.rfile.read(length) if length else b""
+
+        def _json(self, code: int, payload: dict):
+            body = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):  # noqa: N802
+            if self.path == "/api/desktop/inbox":
+                data = json.loads(self._read_body().decode("utf-8"))
+                state.received_sha = data.get("sha256", "")
+                if state.init_status != 200:
+                    self._json(state.init_status, {"message": state.init_message})
+                    return
+                size = int(data["sizeBytes"])
+                part_count = state.forced_part_count or (
+                    (size + PART_SIZE - 1) // PART_SIZE or 1
+                )
+                self._json(
+                    200,
+                    {
+                        "packageId": state.package_id,
+                        "partSize": PART_SIZE,
+                        "partCount": part_count,
+                    },
+                )
+                return
+            if self.path.endswith("/complete"):
+                state.complete_called = True
+                self._json(200, {"ok": True})
+                return
+            self._json(404, {"message": "nope"})
+
+        def do_PUT(self):  # noqa: N802
+            # /api/desktop/inbox/:id/parts/:n
+            parts = self.path.strip("/").split("/")
+            try:
+                n = int(parts[-1])
+            except ValueError:
+                self._json(400, {"message": "bad part"})
+                return
+            body = self._read_body()
+            state.part_attempts[n] = state.part_attempts.get(n, 0) + 1
+            if state.fail_part_n == n and state.part_attempts[n] <= state.fail_times:
+                self._json(500, {"message": "transient"})
+                return
+            state.parts[n] = body
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    return Handler
+
+
+@pytest.fixture
+def inbox_server():
+    state = _InboxState()
+    server = HTTPServer(("127.0.0.1", 0), _make_handler(state))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address
+    yield f"http://{host}:{port}", state
+    server.shutdown()
+
+
+def _write_file(path: Path, size: int) -> bytes:
+    data = bytes((i * 17) % 256 for i in range(size))
+    path.write_bytes(data)
+    return data
+
+
+def test_upload_small_file_single_part(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    path = tmp_path / "deck.apkg"
+    data = _write_file(path, 1024)
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    progress = []
+    pkg_id = uploader.upload_file(
+        path,
+        collection_key="ck",
+        decks=[DeckMeta(1, "A", 10)],
+        sidecar={"ankiVersion": "25"},
+        on_progress=progress.append,
+    )
+    assert pkg_id == "pkg-1"
+    assert state.complete_called
+    assert state.parts[1] == data
+    assert state.received_sha == hashlib.sha256(data).hexdigest()
+    assert any(p.phase == "uploading" for p in progress)
+    assert progress[-1].phase == "completing"
+
+
+def test_part_retry_then_success(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    state.fail_part_n = 1
+    state.fail_times = 2  # fail twice, succeed on 3rd attempt
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 64)
+    sleeps: list[float] = []
+    uploader = DesktopUploader(base, "tok", sleep_fn=sleeps.append)
+    uploader.upload_file(
+        path,
+        collection_key="ck",
+        decks=[DeckMeta(1, "A", 1)],
+        sidecar={},
+    )
+    assert state.part_attempts[1] == 3
+    assert len(sleeps) == 2
+    assert sleeps[0] == 1.0
+    assert sleeps[1] == 2.0
+
+
+def test_cancel_mid_upload(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    # Force two parts so we can cancel between them.
+    path = tmp_path / "deck.apkg"
+    _write_file(path, PART_SIZE + 10)
+    state.forced_part_count = 2
+    calls = {"n": 0}
+
+    def should_cancel() -> bool:
+        calls["n"] += 1
+        # Cancel after hashing + init + first part progress checks.
+        return calls["n"] > 4
+
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    with pytest.raises(UploadCancelled):
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+            should_cancel=should_cancel,
+        )
+    assert state.complete_called is False
+
+
+def test_init_413_surfaces_message(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    state.init_status = 413
+    state.init_message = (
+        "Inbox full: unfinished packages total 4 GiB. Import or delete on phone."
+    )
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 16)
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    with pytest.raises(DesktopApiError) as ei:
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+        )
+    assert ei.value.is_too_large
+    assert "4 GiB" in ei.value.message
+
+
+def test_init_401(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    state.init_status = 401
+    state.init_message = "revoked"
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 8)
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    with pytest.raises(DesktopApiError) as ei:
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+        )
+    assert ei.value.is_unauthorized
+
+
+def test_init_503(inbox_server, tmp_path: Path):
+    base, state = inbox_server
+    state.init_status = 503
+    state.init_message = "maintenance"
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 8)
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    with pytest.raises(DesktopApiError) as ei:
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+        )
+    assert ei.value.is_unavailable
