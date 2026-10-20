@@ -1,5 +1,20 @@
 # Flashcard Guru Remote — Changelog
 
+## 0.2.0 (2026-12-04)
+
+**Send to GuruOwl** (RFC-024 Phase 1), rebased onto 0.1.7 (Guru branding and
+`guruowl.com` links): export selected top-level decks from Anki Desktop and
+deliver them to your iPhone via GuruOwl's desktop bridge.
+
+- New menu: `Tools → Send to GuruOwl…` (Anki 23.10+; older Anki shows an
+  upgrade message when opened)
+- Device pairing: QR + 8-character code, polled until the phone confirms,
+  followed by account-label confirmation on desktop before upload
+- Multipart upload (8 MiB parts, retries with backoff) with progress + cancel
+- Sidecar JSON carries per-deck presets and collection-level FSRS settings
+- Token stored in `user_files/` (survives upgrades); Unlink clears it locally
+- Existing LAN remote-control flow is unchanged
+
 ## 0.1.7 (2026-11-17)
 
 Listing and copy only, no behavior change. App Store links now use the app
