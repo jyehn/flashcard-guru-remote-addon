@@ -1,11 +1,17 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from flashcard_guru_remote.desktop.store import (
     COLLECTION_KEY_PROFILE_FIELD,
+    AccountNotConfirmed,
     DesktopCredentials,
     TokenStore,
+    confirm_linked_account,
     get_or_create_collection_key,
+    reject_linked_account,
+    require_confirmed_credentials,
 )
 
 
@@ -16,14 +22,32 @@ def test_token_store_round_trip(tmp_path: Path):
         desktop_token="tok-abc",
         account_label="j***@gmail.com",
         device_name="Jam's Mac",
+        account_confirmed=True,
     )
     store.save(creds)
     loaded = store.load()
     assert loaded is not None
     assert loaded.desktop_token == "tok-abc"
     assert loaded.account_label == "j***@gmail.com"
+    assert loaded.account_confirmed is True
     raw = json.loads(Path(store.path).read_text(encoding="utf-8"))
     assert raw["desktopToken"] == "tok-abc"
+    assert raw["accountConfirmed"] is True
+
+
+def test_token_store_defaults_unconfirmed(tmp_path: Path):
+    """Older token files without accountConfirmed must not allow upload."""
+    store = TokenStore(str(tmp_path))
+    path = Path(store.path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"desktopToken": "legacy", "accountLabel": "a***@x.com"}),
+        encoding="utf-8",
+    )
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.account_confirmed is False
+    assert loaded.can_upload is False
 
 
 def test_token_store_clear(tmp_path: Path):
@@ -32,6 +56,56 @@ def test_token_store_clear(tmp_path: Path):
     store.clear()
     assert store.load() is None
     store.clear()  # idempotent
+
+
+def test_unconfirmed_token_cannot_upload():
+    creds = DesktopCredentials(
+        desktop_token="tok",
+        account_label="j***@gmail.com",
+        account_confirmed=False,
+    )
+    assert creds.can_upload is False
+    with pytest.raises(AccountNotConfirmed):
+        require_confirmed_credentials(creds)
+
+
+def test_confirmed_token_can_upload():
+    creds = DesktopCredentials(
+        desktop_token="tok",
+        account_label="j***@gmail.com",
+        account_confirmed=True,
+    )
+    assert require_confirmed_credentials(creds) is creds
+
+
+def test_reject_linked_account_clears_token(tmp_path: Path):
+    store = TokenStore(str(tmp_path))
+    store.save(
+        DesktopCredentials(
+            desktop_token="tok",
+            account_label="hacker***@evil.com",
+            account_confirmed=False,
+        )
+    )
+    reject_linked_account(store)
+    assert store.load() is None
+    with pytest.raises(AccountNotConfirmed):
+        require_confirmed_credentials(store.load())
+
+
+def test_confirm_linked_account_persists(tmp_path: Path):
+    store = TokenStore(str(tmp_path))
+    creds = DesktopCredentials(
+        desktop_token="tok",
+        account_label="j***@gmail.com",
+        account_confirmed=False,
+    )
+    store.save(creds)
+    confirm_linked_account(store, creds)
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.account_confirmed is True
+    assert loaded.can_upload is True
 
 
 def test_collection_key_stable():

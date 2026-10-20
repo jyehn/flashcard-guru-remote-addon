@@ -44,10 +44,14 @@ from .desktop.platform_info import (
 )
 from .desktop.sidecar import build_sidecar, collect_presets_for_decks, preset_from_deck_config
 from .desktop.store import (
+    AccountNotConfirmed,
     DesktopCredentials,
     TokenStore,
+    confirm_linked_account,
     default_user_files_dir,
     get_or_create_collection_key,
+    reject_linked_account,
+    require_confirmed_credentials,
 )
 from .desktop.uploader import DeckMeta, DesktopUploader, UploadProgress
 from .pairing import QRDependencyMissing, compute_qr_matrix_from_text
@@ -174,6 +178,35 @@ class SendToGuruOwlDialog(QDialog):
         self._pair_hint.hide()
         layout.addWidget(self._pair_hint)
 
+        self._pair_warning = QLabel(
+            "Only scan this with your own iPhone. "
+            "Anyone who approves this code receives the decks you send."
+        )
+        self._pair_warning.setWordWrap(True)
+        self._pair_warning.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._pair_warning.setStyleSheet("color: #666; font-size: 11px;")
+        self._pair_warning.hide()
+        layout.addWidget(self._pair_warning)
+
+        self._confirm_label = QLabel()
+        self._confirm_label.setWordWrap(True)
+        self._confirm_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._confirm_label.hide()
+        layout.addWidget(self._confirm_label)
+
+        confirm_row = QHBoxLayout()
+        confirm_row.addStretch()
+        self._confirm_yes_btn = QPushButton("Yes, this is me")
+        self._confirm_yes_btn.clicked.connect(self._on_confirm_yes)
+        self._confirm_yes_btn.hide()
+        confirm_row.addWidget(self._confirm_yes_btn)
+        self._confirm_no_btn = QPushButton("No, unlink")
+        self._confirm_no_btn.clicked.connect(self._on_confirm_no)
+        self._confirm_no_btn.hide()
+        confirm_row.addWidget(self._confirm_no_btn)
+        confirm_row.addStretch()
+        layout.addLayout(confirm_row)
+
         pair_row = QHBoxLayout()
         pair_row.addStretch()
         self._pair_btn = QPushButton("Pair with GuruOwl…")
@@ -256,12 +289,20 @@ class SendToGuruOwlDialog(QDialog):
             self._creds.account_label = me.account_label or self._creds.account_label
             self._creds.device_name = me.device_name or self._creds.device_name
             self._store.save(self._creds)
-            self._run_on_main(self._show_paired)
+            if self._creds.account_confirmed:
+                self._run_on_main(self._show_paired)
+            else:
+                self._run_on_main(self._show_awaiting_account_confirm)
 
         threading.Thread(target=work, daemon=True).start()
         self._status_label.setText("Checking link…")
         self._account_label.setText("")
         self._send_btn.setEnabled(False)
+
+    def _hide_confirm_ui(self) -> None:
+        self._confirm_label.hide()
+        self._confirm_yes_btn.hide()
+        self._confirm_no_btn.hide()
 
     def _show_unpaired(self) -> None:
         self._stop_poll()
@@ -273,28 +314,77 @@ class SendToGuruOwlDialog(QDialog):
         self._qr_label.hide()
         self._code_label.hide()
         self._pair_hint.hide()
+        self._pair_warning.hide()
+        self._hide_confirm_ui()
         self._pair_btn.show()
         self._pair_btn.setEnabled(True)
         self._unlink_btn.hide()
         self._send_btn.setEnabled(False)
 
+    def _show_awaiting_account_confirm(self) -> None:
+        """Post-pair gate: user must confirm the account label before Send."""
+        self._stop_poll()
+        label = (self._creds.account_label if self._creds else "") or "an unknown account"
+        self._status_label.setText("Confirm account")
+        self._account_label.setText("")
+        self._qr_label.hide()
+        self._code_label.hide()
+        self._pair_hint.hide()
+        self._pair_warning.hide()
+        self._pair_btn.hide()
+        self._unlink_btn.hide()
+        self._send_btn.setEnabled(False)
+        self._confirm_label.setText(
+            f"Connected to {label}. Is this your GuruOwl account?"
+        )
+        self._confirm_label.show()
+        self._confirm_yes_btn.show()
+        self._confirm_no_btn.show()
+
     def _show_paired(self) -> None:
         self._stop_poll()
+        self._hide_confirm_ui()
         label = (self._creds.account_label if self._creds else "") or "your account"
         self._status_label.setText("Linked")
         self._account_label.setText(f"Connected: {label}")
         self._qr_label.hide()
         self._code_label.hide()
         self._pair_hint.hide()
+        self._pair_warning.hide()
         self._pair_btn.hide()
         self._unlink_btn.show()
-        self._send_btn.setEnabled(not self._busy)
+        can_send = (
+            self._creds is not None
+            and self._creds.can_upload
+            and not self._busy
+        )
+        self._send_btn.setEnabled(can_send)
 
     def _show_paired_with_warning(self, message: str) -> None:
+        if self._creds is not None and not self._creds.account_confirmed:
+            self._show_awaiting_account_confirm()
+            self._account_label.setText(f"Warning: {message}")
+            return
         self._show_paired()
         self._account_label.setText(
             f"Connected: {(self._creds.account_label if self._creds else '') or '—'}\n"
             f"Warning: {message}"
+        )
+
+    def _on_confirm_yes(self) -> None:
+        if self._creds is None:
+            self._show_unpaired()
+            return
+        self._creds = confirm_linked_account(self._store, self._creds)
+        self._show_paired()
+
+    def _on_confirm_no(self) -> None:
+        reject_linked_account(self._store)
+        self._creds = None
+        self._show_unpaired()
+        showInfo(
+            "Unlinked. Pair again and approve on your own iPhone.",
+            title="Send to GuruOwl",
         )
 
     def _start_pairing(self) -> None:
@@ -328,11 +418,14 @@ class SendToGuruOwlDialog(QDialog):
         self._link = link
         self._status_label.setText("Waiting for confirmation…")
         self._account_label.setText("")
+        self._hide_confirm_ui()
         self._code_label.setText(link.display_code)
         self._code_label.show()
         self._pair_hint.show()
+        self._pair_warning.show()
         self._pair_btn.hide()
         self._unlink_btn.hide()
+        self._send_btn.setEnabled(False)
         self._render_qr(link.link_url)
         self._start_poll()
 
@@ -413,6 +506,7 @@ class SendToGuruOwlDialog(QDialog):
                 creds = DesktopCredentials(
                     desktop_token=result.desktop_token,
                     account_label=result.account_label or "",
+                    account_confirmed=False,
                 )
                 self._run_on_main(lambda: self._on_poll_approved(creds))
 
@@ -425,14 +519,12 @@ class SendToGuruOwlDialog(QDialog):
 
     def _on_poll_approved(self, creds: DesktopCredentials) -> None:
         self._stop_poll()
+        # Persist unconfirmed — Send stays disabled until the user says Yes.
+        creds.account_confirmed = False
         self._store.save(creds)
         self._creds = creds
         self._link = None
-        self._show_paired()
-        showInfo(
-            f"Linked to {creds.account_label or 'your account'}.",
-            title="Send to GuruOwl",
-        )
+        self._show_awaiting_account_confirm()
 
     def _unlink(self) -> None:
         self._store.clear()
@@ -483,8 +575,12 @@ class SendToGuruOwlDialog(QDialog):
     def _on_send(self) -> None:
         if self._busy:
             return
-        if self._creds is None:
-            showWarning("Pair this computer first.", title="Send to GuruOwl")
+        try:
+            creds = require_confirmed_credentials(self._creds)
+        except AccountNotConfirmed as exc:
+            if self._creds is not None and not self._creds.account_confirmed:
+                self._show_awaiting_account_confirm()
+            showWarning(str(exc), title="Send to GuruOwl")
             return
         selected = self._selected_decks()
         if not selected:
@@ -503,7 +599,6 @@ class SendToGuruOwlDialog(QDialog):
         self._progress.setValue(0)
         self._progress_label.setText("Exporting…")
 
-        creds = self._creds
         base = _base_url()
         collection_key = _collection_key()
         addon_version = read_addon_version()

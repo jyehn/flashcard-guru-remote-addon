@@ -12,17 +12,29 @@ TOKEN_FILENAME = "guruowl_desktop_token.json"
 COLLECTION_KEY_PROFILE_FIELD = "guruowlCollectionKey"
 
 
+class AccountNotConfirmed(Exception):
+    """Raised when a desktop token exists but the user has not confirmed the account."""
+
+
 @dataclass
 class DesktopCredentials:
     desktop_token: str
     account_label: str = ""
     device_name: str = ""
+    # Set True only after the user confirms the linked account label post-pair.
+    # Survives add-on upgrades via user_files/.
+    account_confirmed: bool = False
+
+    @property
+    def can_upload(self) -> bool:
+        return bool(self.desktop_token) and bool(self.account_confirmed)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "desktopToken": self.desktop_token,
             "accountLabel": self.account_label,
             "deviceName": self.device_name,
+            "accountConfirmed": bool(self.account_confirmed),
         }
 
     @classmethod
@@ -30,6 +42,7 @@ class DesktopCredentials:
         token = str(data.get("desktopToken") or data.get("desktop_token") or "")
         if not token:
             raise ValueError("missing desktopToken")
+        confirmed_raw = data.get("accountConfirmed", data.get("account_confirmed", False))
         return cls(
             desktop_token=token,
             account_label=str(
@@ -38,6 +51,7 @@ class DesktopCredentials:
             device_name=str(
                 data.get("deviceName") or data.get("device_name") or ""
             ),
+            account_confirmed=bool(confirmed_raw),
         )
 
 
@@ -85,6 +99,34 @@ class TokenStore:
         except OSError:
             # Best-effort — leave orphaned file rather than crash unlink UI.
             return
+
+
+def require_confirmed_credentials(
+    creds: DesktopCredentials | None,
+) -> DesktopCredentials:
+    """Gate uploads: token must exist and the user must have confirmed the account."""
+    if creds is None or not creds.desktop_token:
+        raise AccountNotConfirmed("Not linked to a GuruOwl account.")
+    if not creds.account_confirmed:
+        raise AccountNotConfirmed(
+            "Confirm this is your GuruOwl account before sending decks."
+        )
+    return creds
+
+
+def confirm_linked_account(
+    store: TokenStore,
+    creds: DesktopCredentials,
+) -> DesktopCredentials:
+    """Mark the linked account as confirmed and persist (Yes, this is me)."""
+    creds.account_confirmed = True
+    store.save(creds)
+    return creds
+
+
+def reject_linked_account(store: TokenStore) -> None:
+    """Clear the local token after the user rejects the linked account (No, unlink)."""
+    store.clear()
 
 
 def get_or_create_collection_key(profile: MutableMapping[str, Any]) -> str:
