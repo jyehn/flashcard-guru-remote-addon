@@ -17,6 +17,9 @@ Branch: `feat/send-to-guruowl` (not pushed)
    - README section (usage, privacy, cancel behavior, manual QA matrix)
    - CHANGELOG 0.2.0, `manifest.json` → `0.2.0`, config.md base URL note
 
+4. **`68d6c76`** — `docs: add Send to GuruOwl handoff result`
+   - This file
+
 ## pytest
 
 ```
