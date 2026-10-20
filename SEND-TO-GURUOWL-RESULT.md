@@ -22,11 +22,21 @@ Branch: `feat/send-to-guruowl` (not pushed)
 
 ## pytest
 
+**Default (no Anki):**
+
 ```
-104 passed
+105 passed, 1 skipped
 ```
 
-(Includes prior remote-control suite; all still green.)
+(`tests/test_desktop_anki_integration.py` skipped via `pytest.importorskip("anki")`.)
+
+**Anki 25.9.5 venv** (`…/scratchpad/ankivenv/bin/python`):
+
+```
+107 passed
+```
+
+(Includes live export round-trip + collection-level FSRS sidecar assertions.)
 
 ## `.ankiaddon`
 
@@ -35,6 +45,12 @@ Branch: `feat/send-to-guruowl` (not pushed)
 ```
 
 Built with `./scripts/build_ankiaddon.sh`. Not uploaded to AnkiWeb.
+
+## Review round 1 fix
+
+- `fsrsEnabled` now follows **collection** `col.get_config("fsrs")`, not presence of weights.
+- `fsrsWeights` prefers `fsrsParams6` → `fsrsParams5` → `fsrsWeights`; empty arrays → `null`.
+- New `fsrsParamsVersion`: `6` / `5` / `4` / `null`.
 
 ## Spec deviations / decisions
 

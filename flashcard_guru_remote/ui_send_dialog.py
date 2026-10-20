@@ -509,11 +509,15 @@ class SendToGuruOwlDialog(QDialog):
         addon_version = read_addon_version()
         anki_version = detect_anki_version()
 
-        # Snapshot deck configs on the main thread before background work.
+        # Snapshot deck configs + collection FSRS switch on the main thread.
         try:
             all_configs = _all_deck_configs(mw.col)
         except Exception:
             all_configs = []
+        try:
+            fsrs_enabled = bool(mw.col.get_config("fsrs", False))
+        except Exception:
+            fsrs_enabled = False
 
         def run_send() -> None:
             tmp_dir = tempfile.mkdtemp(prefix="guruowl-send-")
@@ -539,6 +543,7 @@ class SendToGuruOwlDialog(QDialog):
                         anki_version=anki_version,
                         addon_version=addon_version,
                         all_configs=all_configs,
+                        fsrs_enabled=fsrs_enabled,
                     )
                     uploader = DesktopUploader(base, creds.desktop_token)
 
@@ -651,13 +656,20 @@ class SendToGuruOwlDialog(QDialog):
         anki_version: str,
         addon_version: str,
         all_configs: list,
+        fsrs_enabled: bool,
     ) -> dict:
-        presets = collect_presets_for_decks([deck.preset_id], all_configs)
+        presets = collect_presets_for_decks(
+            [deck.preset_id],
+            all_configs,
+            fsrs_enabled=fsrs_enabled,
+        )
         if not presets:
             # Ensure at least a stub preset so the schema stays stable.
             for conf in all_configs:
                 if int(conf.get("id", -1)) == deck.preset_id:
-                    presets = [preset_from_deck_config(conf)]
+                    presets = [
+                        preset_from_deck_config(conf, fsrs_enabled=fsrs_enabled)
+                    ]
                     break
         return build_sidecar(
             anki_version=anki_version,

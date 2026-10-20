@@ -68,7 +68,11 @@ def export_deck_to_temp(
         with_media=True,
         legacy=True,
     )
-    limit = DeckIdLimit(deck_id)
+    # Anki 25.x: NamedTuple DeckIdLimit(deck_id=…). Older builds accept a bare int.
+    try:
+        limit = DeckIdLimit(deck_id=deck_id)
+    except TypeError:
+        limit = DeckIdLimit(deck_id)
     col.export_anki_package(out_path=out_path, options=options, limit=limit)
     size = os.path.getsize(out_path) if os.path.isfile(out_path) else 0
     return ExportedPackage(
