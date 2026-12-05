@@ -13,10 +13,12 @@ class DesktopApiError(Exception):
         message: str,
         *,
         body: str | None = None,
+        retry_after: float | None = None,
     ) -> None:
         self.status = status
         self.message = message
         self.body = body
+        self.retry_after = retry_after
         super().__init__(f"HTTP {status}: {message}")
 
     @property
@@ -54,6 +56,17 @@ class DesktopApiError(Exception):
         return (
             self.status == 409
             and self.error_code == "desktop.reupload_required"
+        )
+
+    @property
+    def is_complete_retryable(self) -> bool:
+        code = self.error_code
+        return (
+            (self.status == 503 and code == "desktop.complete_retry")
+            or (
+                self.status == 409
+                and code in ("desktop.complete_in_progress", "desktop.parts_in_flight")
+            )
         )
 
 

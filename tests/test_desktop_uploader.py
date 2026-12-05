@@ -28,6 +28,7 @@ class _InboxState:
         self.complete_called = False
         self.complete_calls = 0
         self.complete_reupload_failures = 0
+        self.complete_responses: list[tuple[int, dict[str, str], dict]] = []
         self.received_sha = ""
         self.package_id = "pkg-1"
         self.forced_part_count: int | None = None
@@ -42,11 +43,19 @@ def _make_handler(state: _InboxState):
             length = int(self.headers.get("Content-Length") or 0)
             return self.rfile.read(length) if length else b""
 
-        def _json(self, code: int, payload: dict):
+        def _json(
+            self,
+            code: int,
+            payload: dict,
+            headers: dict[str, str] | None = None,
+        ):
             body = json.dumps(payload).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
+            if headers:
+                for key, value in headers.items():
+                    self.send_header(key, value)
             self.end_headers()
             self.wfile.write(body)
 
@@ -73,6 +82,10 @@ def _make_handler(state: _InboxState):
             if self.path.endswith("/complete"):
                 state.complete_called = True
                 state.complete_calls += 1
+                if state.complete_responses:
+                    status, headers, payload = state.complete_responses.pop(0)
+                    self._json(status, payload, headers)
+                    return
                 if state.complete_calls <= state.complete_reupload_failures:
                     self._json(
                         409,
@@ -284,3 +297,80 @@ def test_complete_reupload_required_stops_after_one_retry(
     assert ei.value.status == 409
     assert state.complete_calls == 2
     assert state.part_attempts[1] == 2
+
+
+def test_complete_retries_503_complete_retry_and_409_lease_with_retry_after_without_reuploading_parts(
+    inbox_server, tmp_path: Path
+):
+    base, state = inbox_server
+    state.complete_responses = [
+        (503, {"Retry-After": "3"}, {"error": "temp", "error_code": "desktop.complete_retry"}),
+        (409, {}, {"error": "busy", "error_code": "desktop.complete_in_progress"}),
+        (200, {}, {"status": "ready"}),
+    ]
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 64)
+    sleeps: list[float] = []
+    uploader = DesktopUploader(base, "tok", sleep_fn=sleeps.append)
+    pkg_id = uploader.upload_file(
+        path,
+        collection_key="ck",
+        decks=[DeckMeta(1, "A", 1)],
+        sidecar={},
+    )
+    assert pkg_id == "pkg-1"
+    assert state.complete_calls == 3
+    assert state.part_attempts[1] == 1
+    assert sleeps == [3.0, 2.0]
+
+
+def test_complete_retries_409_parts_in_flight_then_succeeds(
+    inbox_server, tmp_path: Path
+):
+    base, state = inbox_server
+    state.complete_responses = [
+        (409, {}, {"error": "in flight", "error_code": "desktop.parts_in_flight"}),
+        (200, {}, {"status": "ready"}),
+    ]
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 64)
+    sleeps: list[float] = []
+    uploader = DesktopUploader(base, "tok", sleep_fn=sleeps.append)
+    pkg_id = uploader.upload_file(
+        path,
+        collection_key="ck",
+        decks=[DeckMeta(1, "A", 1)],
+        sidecar={},
+    )
+    assert pkg_id == "pkg-1"
+    assert state.complete_calls == 2
+    assert state.part_attempts[1] == 1
+    assert sleeps == [1.0]
+
+
+def test_complete_stops_retrying_after_three_attempts(
+    inbox_server, tmp_path: Path
+):
+    base, state = inbox_server
+    state.complete_responses = [
+        (503, {"Retry-After": "1"}, {"error": "temp", "error_code": "desktop.complete_retry"}),
+        (503, {"Retry-After": "1"}, {"error": "temp", "error_code": "desktop.complete_retry"}),
+        (503, {"Retry-After": "1"}, {"error": "temp", "error_code": "desktop.complete_retry"}),
+        (503, {"Retry-After": "1"}, {"error": "temp", "error_code": "desktop.complete_retry"}),
+    ]
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 64)
+    sleeps: list[float] = []
+    uploader = DesktopUploader(base, "tok", sleep_fn=sleeps.append)
+    with pytest.raises(DesktopApiError) as ei:
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+        )
+    assert ei.value.status == 503
+    assert ei.value.error_code == "desktop.complete_retry"
+    assert state.complete_calls == 3
+    assert state.part_attempts[1] == 1
+    assert sleeps == [1.0, 2.0]

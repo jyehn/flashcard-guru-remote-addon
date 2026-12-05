@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import urllib.error
 import urllib.request
 from typing import Any, Mapping
@@ -72,6 +73,21 @@ def _default_status_message(status: int) -> str:
     return f"Request failed ({status})."
 
 
+def _parse_retry_after(headers: Any) -> float | None:
+    if headers is None:
+        return None
+    raw = headers.get("Retry-After")
+    if not isinstance(raw, str):
+        return None
+    try:
+        seconds = float(raw.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return min(seconds, 60.0)
+
+
 def request_json(
     method: str,
     url: str,
@@ -104,6 +120,7 @@ def request_json(
             int(exc.code),
             _message_from_body(int(exc.code), err_body),
             body=err_body or None,
+            retry_after=_parse_retry_after(getattr(exc, "headers", None)),
         ) from exc
     except urllib.error.URLError as exc:
         raise DesktopApiError(0, f"Network error: {exc.reason}") from exc
@@ -132,6 +149,7 @@ def put_bytes(
             int(exc.code),
             _message_from_body(int(exc.code), err_body),
             body=err_body or None,
+            retry_after=_parse_retry_after(getattr(exc, "headers", None)),
         ) from exc
     except urllib.error.URLError as exc:
         raise DesktopApiError(0, f"Network error: {exc.reason}") from exc

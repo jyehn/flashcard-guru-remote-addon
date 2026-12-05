@@ -15,6 +15,7 @@ from .http_util import put_bytes, request_json
 
 PART_SIZE = 8 * 1024 * 1024  # 8 MiB
 MAX_PART_ATTEMPTS = 4  # 1 try + 3 retries
+MAX_COMPLETE_ATTEMPTS = 3
 BACKOFF_BASE_S = 1.0
 
 
@@ -169,7 +170,10 @@ class DesktopUploader:
                         part_count=init.part_count,
                     )
                 )
-            self.complete(init.package_id)
+            self._complete_with_retry(
+                init.package_id,
+                should_cancel=should_cancel,
+            )
 
         try:
             _upload_and_complete()
@@ -227,6 +231,29 @@ class DesktopUploader:
             token=self._token,
             body={},
         )
+
+    def _complete_with_retry(
+        self,
+        package_id: str,
+        *,
+        should_cancel: CancelCb | None = None,
+    ) -> None:
+        for attempt in range(MAX_COMPLETE_ATTEMPTS):
+            if should_cancel is not None and should_cancel():
+                raise UploadCancelled()
+            try:
+                self.complete(package_id)
+                return
+            except DesktopApiError as exc:
+                if not exc.is_complete_retryable or attempt + 1 >= MAX_COMPLETE_ATTEMPTS:
+                    raise
+                delay = max(
+                    BACKOFF_BASE_S * (2**attempt),
+                    exc.retry_after or 0.0,
+                )
+                self._sleep(delay)
+                if should_cancel is not None and should_cancel():
+                    raise UploadCancelled()
 
     def _put_part_with_retry(
         self,
