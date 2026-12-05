@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 import threading
 import types
@@ -191,9 +192,9 @@ def test_unlink_shows_info_only_after_server_revoke_succeeds(dialog_harness):
     finished = threading.Event()
     if orig_done is not None:
 
-        def wrapped_done(err):
+        def wrapped_done(err, *args, **kwargs):
             try:
-                orig_done(err)
+                orig_done(err, *args, **kwargs)
             finally:
                 finished.set()
 
@@ -240,9 +241,9 @@ def test_unlink_failure_clears_local_store_and_shows_warning(dialog_harness):
     orig_done = getattr(dlg, "_on_unlink_done", None)
     if orig_done is not None:
 
-        def wrapped_done(err):
+        def wrapped_done(err, *args, **kwargs):
             try:
-                orig_done(err)
+                orig_done(err, *args, **kwargs)
             finally:
                 done.set()
 
@@ -292,9 +293,9 @@ def test_unlink_in_flight_does_not_wipe_freshly_paired_credentials(
     orig_done = getattr(dlg, "_on_unlink_done", None)
     if orig_done is not None:
 
-        def wrapped_done(err):
+        def wrapped_done(err, *args, **kwargs):
             try:
-                orig_done(err)
+                orig_done(err, *args, **kwargs)
             finally:
                 done.set()
 
@@ -351,9 +352,9 @@ def test_unlink_warns_truthfully_when_local_clear_and_server_unlink_both_fail(
 
     orig_done = getattr(dlg, "_on_unlink_done")
 
-    def wrapped_done(err):
+    def wrapped_done(err, *args, **kwargs):
         try:
-            orig_done(err)
+            orig_done(err, *args, **kwargs)
         finally:
             done.set()
 
@@ -403,9 +404,9 @@ def test_confirm_no_warns_truthfully_when_local_clear_and_server_unlink_both_fai
 
     orig_done = getattr(dlg, "_on_confirm_no_done")
 
-    def wrapped_done(err):
+    def wrapped_done(err, *args, **kwargs):
         try:
-            orig_done(err)
+            orig_done(err, *args, **kwargs)
         finally:
             done.set()
 
@@ -421,4 +422,81 @@ def test_confirm_no_warns_truthfully_when_local_clear_and_server_unlink_both_fai
     msg_lower = warning_calls[0].lower()
     assert "server down" in msg_lower
     assert "removed credentials" not in msg_lower
+    assert "could not remove local credentials" in msg_lower
+
+
+@pytest.mark.parametrize("use_confirm_no", [False, True])
+def test_unlink_and_confirm_no_do_not_claim_removed_when_remove_fails_and_stat_raises_permission_denied(
+    dialog_harness, monkeypatch, use_confirm_no: bool
+):
+    ui_mod, store, info_calls, warning_calls = dialog_harness
+    old_creds = DesktopCredentials(
+        desktop_token="tok-old",
+        account_label="jam@gmail.com",
+        account_confirmed=not use_confirm_no,
+    )
+    done = threading.Event()
+
+    class FailingClient:
+        def __init__(self, _base: str) -> None:
+            pass
+
+        def unlink(self, _token: str) -> None:
+            raise DesktopApiError(500, "server down")
+
+    ui_mod.DesktopPairingClient = FailingClient
+    dlg = ui_mod.SendToGuruOwlDialog()
+    store.save(old_creds)
+    dlg._creds = old_creds
+    if use_confirm_no:
+        dlg._show_awaiting_account_confirm()
+    else:
+        dlg._show_paired()
+
+    target_path = os.path.abspath(store.path)
+    orig_remove = os.remove
+    orig_stat = os.stat
+    stat_blocked = {"active": False}
+
+    def fake_remove(path, *args, **kwargs):
+        if os.path.abspath(os.fspath(path)) == target_path:
+            stat_blocked["active"] = True
+            raise PermissionError("remove denied")
+        return orig_remove(path, *args, **kwargs)
+
+    def fake_stat(path, *args, **kwargs):
+        if (
+            stat_blocked["active"]
+            and isinstance(path, (str, bytes, os.PathLike))
+            and os.path.abspath(os.fspath(path)) == target_path
+        ):
+            raise PermissionError("stat denied")
+        return orig_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", fake_remove)
+    monkeypatch.setattr(os, "stat", fake_stat)
+
+    done_attr = "_on_confirm_no_done" if use_confirm_no else "_on_unlink_done"
+    orig_done = getattr(dlg, done_attr)
+
+    def wrapped_done(err, *args, **kwargs):
+        try:
+            orig_done(err, *args, **kwargs)
+        finally:
+            done.set()
+
+    setattr(dlg, done_attr, wrapped_done)
+    if use_confirm_no:
+        dlg._on_confirm_no()
+    else:
+        dlg._unlink()
+    assert done.wait(timeout=5)
+
+    assert stat_blocked["active"] is True
+    assert os.path.exists(store.path) is False
+    assert info_calls == []
+    assert len(warning_calls) == 1
+    msg_lower = warning_calls[0].lower()
+    assert "server down" in msg_lower
+    assert "removed" not in msg_lower
     assert "could not remove local credentials" in msg_lower

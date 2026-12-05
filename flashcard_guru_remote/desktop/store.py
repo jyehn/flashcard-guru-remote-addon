@@ -159,6 +159,7 @@ def reject_linked_account(
     creds: DesktopCredentials | None = None,
     *,
     revoke_fn: Callable[[str], None] | None = None,
+    cleared_out: list[bool] | None = None,
 ) -> bool:
     """Revoke the desktop token on the server (when given) and clear local store."""
     target = creds if creds is not None else store.load()
@@ -177,6 +178,8 @@ def reject_linked_account(
             cleared = store.clear_if_token(token)
         elif creds is None:
             cleared = store.clear()
+        if cleared_out is not None:
+            cleared_out.append(cleared)
     return cleared
 
 

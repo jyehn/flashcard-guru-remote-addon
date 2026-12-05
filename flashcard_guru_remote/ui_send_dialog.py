@@ -136,7 +136,6 @@ class SendToGuruOwlDialog(QDialog):
         self._poll_started_at: float | None = None
         self._cancel_upload = threading.Event()
         self._busy = False
-        self._unlink_local_cleared = True
         self._decks: list[TopLevelDeck] = []
 
         self._build_ui()
@@ -379,20 +378,6 @@ class SendToGuruOwlDialog(QDialog):
         self._creds = confirm_linked_account(self._store, self._creds)
         self._show_paired()
 
-    def _is_local_cleared(self, expected_token: str, cleared: bool) -> bool:
-        if cleared:
-            return True
-        if not os.path.exists(self._store.path):
-            return True
-        remaining = self._store.load()
-        if (
-            expected_token
-            and remaining is not None
-            and remaining.desktop_token != expected_token
-        ):
-            return True
-        return False
-
     def _on_confirm_no(self) -> None:
         creds = self._creds or self._store.load()
         self._creds = None
@@ -406,27 +391,32 @@ class SendToGuruOwlDialog(QDialog):
 
         def work() -> None:
             err: BaseException | None = None
-            cleared_after = False
+            after_results: list[bool] = []
             try:
-                cleared_after = reject_linked_account(
+                reject_linked_account(
                     self._store,
                     creds,
                     revoke_fn=DesktopPairingClient(_base_url()).unlink,
+                    cleared_out=after_results,
                 )
             except Exception as exc:  # noqa: BLE001
                 err = exc
-            self._unlink_local_cleared = self._is_local_cleared(
-                token, cleared_before or cleared_after
+            local_cleared = bool(cleared_before or any(after_results))
+            self._run_on_main(
+                lambda: self._on_confirm_no_done(err, local_cleared, creds)
             )
-            self._run_on_main(lambda: self._on_confirm_no_done(err))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _finish_unlink_ui(self, cleared: bool) -> None:
+    def _finish_unlink_ui(
+        self,
+        cleared: bool,
+        fallback_creds: DesktopCredentials | None = None,
+    ) -> None:
         if self._creds is not None or self._link is not None:
             return
         if not cleared:
-            self._creds = self._store.load()
+            self._creds = self._store.load() or fallback_creds
             if self._creds is not None:
                 if self._creds.account_confirmed:
                     self._show_paired()
@@ -436,18 +426,16 @@ class SendToGuruOwlDialog(QDialog):
         self._show_unpaired()
 
     def _on_confirm_no_done(
-        self, err: BaseException | None, local_cleared: bool | None = None
+        self,
+        err: BaseException | None,
+        local_cleared: bool = True,
+        prev_creds: DesktopCredentials | None = None,
     ) -> None:
         self._confirm_yes_btn.setEnabled(True)
         self._confirm_no_btn.setEnabled(True)
-        cleared = (
-            self._unlink_local_cleared
-            if local_cleared is None
-            else local_cleared
-        )
-        self._finish_unlink_ui(cleared)
+        self._finish_unlink_ui(local_cleared, fallback_creds=prev_creds)
         if err is not None:
-            if cleared:
+            if local_cleared:
                 showWarning(
                     "Removed credentials from this computer, but could not reach "
                     f"GuruOwl ({_user_message_for_error(err)}).\n\n"
@@ -459,11 +447,11 @@ class SendToGuruOwlDialog(QDialog):
                 showWarning(
                     "Could not remove local credentials from this computer, and could "
                     f"not reach GuruOwl ({_user_message_for_error(err)}).\n\n"
-                    f"Try unlinking again or remove {self._store.path} manually.",
+                    f"Try unlinking again or delete {self._store.path} manually.",
                     title="Send to GuruOwl",
                 )
             return
-        if not cleared:
+        if not local_cleared:
             showWarning(
                 "Unlinked on GuruOwl, but could not remove local credentials from "
                 f"this computer ({self._store.path}).",
@@ -622,8 +610,8 @@ class SendToGuruOwlDialog(QDialog):
             self._store.clear_if_token(token) if token else self._store.clear()
         )
         if not token:
-            if not self._is_local_cleared("", cleared_before):
-                self._creds = self._store.load()
+            if creds is not None and not cleared_before:
+                self._creds = self._store.load() or creds
                 showWarning(
                     "Could not remove local credentials from this computer "
                     f"({self._store.path}).",
@@ -643,35 +631,34 @@ class SendToGuruOwlDialog(QDialog):
 
         def work() -> None:
             err: BaseException | None = None
-            cleared_after = False
+            after_results: list[bool] = []
             try:
-                cleared_after = reject_linked_account(
+                reject_linked_account(
                     self._store,
                     creds,
                     revoke_fn=DesktopPairingClient(_base_url()).unlink,
+                    cleared_out=after_results,
                 )
             except Exception as exc:  # noqa: BLE001
                 err = exc
-            self._unlink_local_cleared = self._is_local_cleared(
-                token, cleared_before or cleared_after
+            local_cleared = bool(cleared_before or any(after_results))
+            self._run_on_main(
+                lambda: self._on_unlink_done(err, local_cleared, creds)
             )
-            self._run_on_main(lambda: self._on_unlink_done(err))
 
         threading.Thread(target=work, daemon=True).start()
 
     def _on_unlink_done(
-        self, err: BaseException | None, local_cleared: bool | None = None
+        self,
+        err: BaseException | None,
+        local_cleared: bool = True,
+        prev_creds: DesktopCredentials | None = None,
     ) -> None:
         self._unlink_btn.setEnabled(True)
-        cleared = (
-            self._unlink_local_cleared
-            if local_cleared is None
-            else local_cleared
-        )
-        self._finish_unlink_ui(cleared)
+        self._finish_unlink_ui(local_cleared, fallback_creds=prev_creds)
         if err is not None:
             log.warning("Server unlink request failed: %s", err)
-            if cleared:
+            if local_cleared:
                 showWarning(
                     "Removed local credentials from this computer, but could not revoke "
                     f"the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
@@ -683,11 +670,11 @@ class SendToGuruOwlDialog(QDialog):
                 showWarning(
                     "Could not remove local credentials from this computer, and could "
                     f"not revoke the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
-                    f"Try unlinking again or remove {self._store.path} manually.",
+                    f"Try unlinking again or delete {self._store.path} manually.",
                     title="Send to GuruOwl",
                 )
             return
-        if not cleared:
+        if not local_cleared:
             showWarning(
                 "Revoked the link on GuruOwl, but could not remove local credentials "
                 f"from this computer ({self._store.path}).",
