@@ -26,6 +26,8 @@ class _InboxState:
         self.init_status = 200
         self.init_message = "ok"
         self.complete_called = False
+        self.complete_calls = 0
+        self.complete_reupload_failures = 0
         self.received_sha = ""
         self.package_id = "pkg-1"
         self.forced_part_count: int | None = None
@@ -70,6 +72,16 @@ def _make_handler(state: _InboxState):
                 return
             if self.path.endswith("/complete"):
                 state.complete_called = True
+                state.complete_calls += 1
+                if state.complete_calls <= state.complete_reupload_failures:
+                    self._json(
+                        409,
+                        {
+                            "error": "Multipart completion failed: etag mismatch",
+                            "error_code": "desktop.reupload_required",
+                        },
+                    )
+                    return
                 self._json(200, {"ok": True})
                 return
             self._json(404, {"message": "nope"})
@@ -230,3 +242,45 @@ def test_init_503(inbox_server, tmp_path: Path):
             sidecar={},
         )
     assert ei.value.is_unavailable
+
+
+def test_complete_reupload_required_retries_all_parts_once(
+    inbox_server, tmp_path: Path
+):
+    base, state = inbox_server
+    state.complete_reupload_failures = 1
+    path = tmp_path / "deck.apkg"
+    data = _write_file(path, PART_SIZE + 17)
+    state.forced_part_count = 2
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    pkg_id = uploader.upload_file(
+        path,
+        collection_key="ck",
+        decks=[DeckMeta(1, "A", 1)],
+        sidecar={},
+    )
+    assert pkg_id == "pkg-1"
+    assert state.complete_calls == 2
+    assert state.part_attempts[1] == 2
+    assert state.part_attempts[2] == 2
+    assert state.parts[1] + state.parts[2] == data
+
+
+def test_complete_reupload_required_stops_after_one_retry(
+    inbox_server, tmp_path: Path
+):
+    base, state = inbox_server
+    state.complete_reupload_failures = 5
+    path = tmp_path / "deck.apkg"
+    _write_file(path, 32)
+    uploader = DesktopUploader(base, "tok", sleep_fn=lambda _s: None)
+    with pytest.raises(DesktopApiError) as ei:
+        uploader.upload_file(
+            path,
+            collection_key="ck",
+            decks=[DeckMeta(1, "A", 1)],
+            sidecar={},
+        )
+    assert ei.value.status == 409
+    assert state.complete_calls == 2
+    assert state.part_attempts[1] == 2

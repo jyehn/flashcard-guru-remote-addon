@@ -149,18 +149,61 @@ class DesktopUploader:
         )
         part_size = init.part_size or PART_SIZE
 
+        def _upload_and_complete() -> None:
+            self._upload_all_parts(
+                path,
+                package_id=init.package_id,
+                part_size=part_size,
+                part_count=init.part_count,
+                size_bytes=size_bytes,
+                on_progress=on_progress,
+                should_cancel=should_cancel,
+            )
+            _check_cancel()
+            if on_progress:
+                on_progress(
+                    UploadProgress(
+                        phase="completing",
+                        bytes_done=size_bytes,
+                        bytes_total=size_bytes,
+                        part_count=init.part_count,
+                    )
+                )
+            self.complete(init.package_id)
+
+        try:
+            _upload_and_complete()
+        except DesktopApiError as exc:
+            if not exc.is_reupload_required:
+                raise
+            # S3: stale late-landing part overwrote an R2 part ETag; re-upload all parts once.
+            _upload_and_complete()
+        return init.package_id
+
+    def _upload_all_parts(
+        self,
+        path: str | Path,
+        *,
+        package_id: str,
+        part_size: int,
+        part_count: int,
+        size_bytes: int,
+        on_progress: ProgressCb | None,
+        should_cancel: CancelCb | None,
+    ) -> None:
         bytes_done = 0
         with open(path, "rb") as fh:
-            for part_n in range(1, init.part_count + 1):
-                _check_cancel()
+            for part_n in range(1, part_count + 1):
+                if should_cancel is not None and should_cancel():
+                    raise UploadCancelled()
                 chunk = fh.read(part_size)
                 if not chunk:
                     raise DesktopApiError(
                         0,
-                        f"Unexpected EOF before part {part_n}/{init.part_count}",
+                        f"Unexpected EOF before part {part_n}/{part_count}",
                     )
                 self._put_part_with_retry(
-                    init.package_id,
+                    package_id,
                     part_n,
                     chunk,
                     should_cancel=should_cancel,
@@ -173,22 +216,9 @@ class DesktopUploader:
                             bytes_done=bytes_done,
                             bytes_total=size_bytes,
                             part_index=part_n,
-                            part_count=init.part_count,
+                            part_count=part_count,
                         )
                     )
-
-        _check_cancel()
-        if on_progress:
-            on_progress(
-                UploadProgress(
-                    phase="completing",
-                    bytes_done=size_bytes,
-                    bytes_total=size_bytes,
-                    part_count=init.part_count,
-                )
-            )
-        self.complete(init.package_id)
-        return init.package_id
 
     def complete(self, package_id: str) -> None:
         self._request(
