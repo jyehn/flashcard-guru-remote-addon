@@ -5,7 +5,9 @@ import json
 import os
 import uuid
 from dataclasses import dataclass
-from typing import Any, MutableMapping
+from typing import Any, Callable, MutableMapping
+
+from .errors import DesktopApiError
 
 
 TOKEN_FILENAME = "guruowl_desktop_token.json"
@@ -124,9 +126,25 @@ def confirm_linked_account(
     return creds
 
 
-def reject_linked_account(store: TokenStore) -> None:
-    """Clear the local token after the user rejects the linked account (No, unlink)."""
-    store.clear()
+def reject_linked_account(
+    store: TokenStore,
+    creds: DesktopCredentials | None = None,
+    *,
+    revoke_fn: Callable[[str], None] | None = None,
+) -> None:
+    """Revoke the desktop token on the server (when given) and clear local store."""
+    target = creds if creds is not None else store.load()
+    token = target.desktop_token if target is not None else ""
+    try:
+        if revoke_fn is not None and token:
+            try:
+                revoke_fn(token)
+            except DesktopApiError as exc:
+                # 401/410 means the server already rejected this token; local wipe still finishes.
+                if not exc.is_unauthorized and not exc.is_gone:
+                    raise
+    finally:
+        store.clear()
 
 
 def get_or_create_collection_key(profile: MutableMapping[str, Any]) -> str:

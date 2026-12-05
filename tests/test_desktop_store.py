@@ -83,7 +83,7 @@ def test_reject_linked_account_clears_token(tmp_path: Path):
     store.save(
         DesktopCredentials(
             desktop_token="tok",
-            account_label="hacker***@evil.com",
+            account_label="hacker@evil.com",
             account_confirmed=False,
         )
     )
@@ -91,6 +91,41 @@ def test_reject_linked_account_clears_token(tmp_path: Path):
     assert store.load() is None
     with pytest.raises(AccountNotConfirmed):
         require_confirmed_credentials(store.load())
+
+
+def test_reject_linked_account_calls_server_revoke_and_clears(tmp_path: Path):
+    from flashcard_guru_remote.desktop.errors import DesktopApiError
+
+    store = TokenStore(str(tmp_path))
+    creds = DesktopCredentials(
+        desktop_token="tok-revoke",
+        account_label="jam1@gmail.com",
+        account_confirmed=False,
+    )
+    store.save(creds)
+    revoked: list[str] = []
+    reject_linked_account(store, creds, revoke_fn=revoked.append)
+    assert revoked == ["tok-revoke"]
+    assert store.load() is None
+
+    # Already-revoked 401 on server should succeed silently and clear store.
+    store.save(creds)
+    reject_linked_account(
+        store,
+        creds,
+        revoke_fn=lambda _t: (_ for _ in ()).throw(DesktopApiError(401, "revoked")),
+    )
+    assert store.load() is None
+
+    # Transient network error still clears local store in finally before raising.
+    store.save(creds)
+    with pytest.raises(RuntimeError, match="offline"):
+        reject_linked_account(
+            store,
+            creds,
+            revoke_fn=lambda _t: (_ for _ in ()).throw(RuntimeError("offline")),
+        )
+    assert store.load() is None
 
 
 def test_confirm_linked_account_persists(tmp_path: Path):

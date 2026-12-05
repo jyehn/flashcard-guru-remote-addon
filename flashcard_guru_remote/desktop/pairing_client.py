@@ -117,6 +117,15 @@ class DesktopPairingClient:
             device_name=str(data.get("deviceName") or ""),
         )
 
+    def unlink(self, desktop_token: str) -> None:
+        """Revoke the calling desktop token on the server."""
+        self._request(
+            "POST",
+            f"{self._base}/api/desktop/unlink",
+            body={},
+            token=desktop_token,
+        )
+
     def poll_until_approved(
         self,
         poll_token: str,

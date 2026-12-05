@@ -18,6 +18,9 @@ class _State:
         self.approve_on_poll = 2  # become approved on Nth poll
         self.me_status = 200
         self.poll_status_override: int | None = None
+        self.account_email = "jam@gmail.com"
+        self.revoked_tokens: set[str] = set()
+        self.unlink_calls: list[str] = []
 
 
 def _make_handler(state: _State):
@@ -64,23 +67,44 @@ def _make_handler(state: _State):
                         {
                             "status": "approved",
                             "desktopToken": "desk-token-xyz",
-                            "accountLabel": "j***@gmail.com",
+                            "accountLabel": state.account_email,
                         },
                     )
                 else:
                     self._json(200, {"status": "pending"})
+                return
+            if self.path == "/api/desktop/unlink":
+                auth = self.headers.get("Authorization", "")
+                if not auth.startswith("Bearer "):
+                    self._json(401, {"message": "unauthorized"})
+                    return
+                token = auth[len("Bearer ") :].strip()
+                if token in state.revoked_tokens:
+                    self._json(
+                        401,
+                        {"message": "revoked", "error_code": "desktop.token_revoked"},
+                    )
+                    return
+                state.revoked_tokens.add(token)
+                state.unlink_calls.append(token)
+                self._json(200, {"revoked": True})
                 return
             self._json(404, {"message": "not found"})
 
         def do_GET(self):  # noqa: N802
             if self.path == "/api/desktop/me":
                 auth = self.headers.get("Authorization", "")
-                if state.me_status == 401 or not auth.startswith("Bearer "):
+                token = auth[len("Bearer ") :].strip() if auth.startswith("Bearer ") else ""
+                if (
+                    state.me_status == 401
+                    or not token
+                    or token in state.revoked_tokens
+                ):
                     self._json(401, {"message": "unauthorized"})
                     return
                 self._json(
                     200,
-                    {"accountLabel": "j***@gmail.com", "deviceName": "Jam's Mac"},
+                    {"accountLabel": state.account_email, "deviceName": "Jam's Mac"},
                 )
                 return
             self._json(404, {"message": "not found"})
@@ -129,7 +153,7 @@ def test_poll_until_approved(pairing_server):
     )
     assert result.approved
     assert result.desktop_token == "desk-token-xyz"
-    assert result.account_label == "j***@gmail.com"
+    assert result.account_label == "jam@gmail.com"
     assert state.poll_count == 3
     assert len(sleeps) == 2
 
@@ -147,8 +171,41 @@ def test_me_ok_and_401(pairing_server):
     base, state = pairing_server
     client = DesktopPairingClient(base)
     me = client.me("good-token")
-    assert me.account_label.startswith("j")
+    assert me.account_label == "jam@gmail.com"
     state.me_status = 401
     with pytest.raises(DesktopApiError) as ei:
         client.me("good-token")
+    assert ei.value.is_unauthorized
+
+
+def test_full_email_distinguishes_same_prefix_accounts(pairing_server):
+    base, state = pairing_server
+    client = DesktopPairingClient(base)
+
+    state.approve_on_poll = 1
+    state.account_email = "jam1@gmail.com"
+    p1 = client.poll("poll-1")
+    m1 = client.me("tok-1")
+
+    state.account_email = "jam2@gmail.com"
+    p2 = client.poll("poll-2")
+    m2 = client.me("tok-2")
+
+    assert p1.account_label == "jam1@gmail.com"
+    assert m1.account_label == "jam1@gmail.com"
+    assert p2.account_label == "jam2@gmail.com"
+    assert m2.account_label == "jam2@gmail.com"
+    assert p1.account_label != p2.account_label
+
+
+def test_unlink_revokes_server_token(pairing_server):
+    base, state = pairing_server
+    client = DesktopPairingClient(base)
+    assert client.me("desk-token-xyz").account_label == "jam@gmail.com"
+
+    client.unlink("desk-token-xyz")
+    assert state.unlink_calls == ["desk-token-xyz"]
+
+    with pytest.raises(DesktopApiError) as ei:
+        client.me("desk-token-xyz")
     assert ei.value.is_unauthorized
