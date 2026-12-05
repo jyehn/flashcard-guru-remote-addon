@@ -1,4 +1,4 @@
-"""Send to GuruOwl — desktop bridge (RFC-024 Phase 1).
+"""Send to Guru — desktop bridge (RFC-024 Phase 1).
 
 Pure-Python clients (pairing, upload, sidecar) live here so they can be
 unit-tested without aqt. Qt UI is in ``ui_send_dialog.py``.

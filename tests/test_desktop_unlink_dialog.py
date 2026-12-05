@@ -25,8 +25,10 @@ def _make_qt_stubs(info_calls: list[str], warning_calls: list[str]):
     class _Widget:
         def __init__(self, *args, **kwargs) -> None:
             self.clicked = _Signal()
+            self.triggered = _Signal()
             self.timeout = _Signal()
-            self.text = ""
+            self.text = str(args[0]) if args and isinstance(args[0], str) else ""
+            self.window_title = ""
             self.enabled = True
             self.visible = True
 
@@ -61,7 +63,7 @@ def _make_qt_stubs(info_calls: list[str], warning_calls: list[str]):
             return
 
         def setWindowTitle(self, _t: str) -> None:
-            return
+            self.window_title = _t
 
         def setSelectionMode(self, _m) -> None:
             return
@@ -102,11 +104,20 @@ def _make_qt_stubs(info_calls: list[str], warning_calls: list[str]):
         def reject(self) -> None:
             return
 
+        def selectedItems(self) -> list:
+            return []
+
     aqt_mod = types.ModuleType("aqt")
     aqt_mod.mw = None  # type: ignore[attr-defined]
+    aqt_mod.gui_hooks = types.SimpleNamespace(  # type: ignore[attr-defined]
+        profile_did_open=[],
+        profile_will_close=[],
+        main_window_did_init=[],
+    )
 
     qt_mod = types.ModuleType("aqt.qt")
     for cls_name in (
+        "QAction",
         "QDialog",
         "QHBoxLayout",
         "QImage",
@@ -130,9 +141,20 @@ def _make_qt_stubs(info_calls: list[str], warning_calls: list[str]):
     )
     qt_mod.qRgb = lambda r, g, b: (r << 16) | (g << 8) | b  # type: ignore[attr-defined]
 
+    alert_calls: list[tuple[str, str, str | None]] = []
+
+    def _show_info(msg, **kw):
+        info_calls.append(msg)
+        alert_calls.append(("info", msg, kw.get("title")))
+
+    def _show_warning(msg, **kw):
+        warning_calls.append(msg)
+        alert_calls.append(("warning", msg, kw.get("title")))
+
     utils_mod = types.ModuleType("aqt.utils")
-    utils_mod.showInfo = lambda msg, **_kw: info_calls.append(msg)  # type: ignore[attr-defined]
-    utils_mod.showWarning = lambda msg, **_kw: warning_calls.append(msg)  # type: ignore[attr-defined]
+    utils_mod.showInfo = _show_info  # type: ignore[attr-defined]
+    utils_mod.showWarning = _show_warning  # type: ignore[attr-defined]
+    utils_mod._alert_calls = alert_calls  # type: ignore[attr-defined]
 
     return {
         "aqt": aqt_mod,
@@ -500,3 +522,76 @@ def test_unlink_and_confirm_no_do_not_claim_removed_when_remove_fails_and_stat_r
     assert "server down" in msg_lower
     assert "removed" not in msg_lower
     assert "could not remove local credentials" in msg_lower
+
+
+def test_send_to_guru_dialog_and_alert_copy(dialog_harness):
+    ui_mod, _store, _info_calls, warning_calls = dialog_harness
+    alerts = sys.modules["aqt.utils"]._alert_calls
+
+    dlg = ui_mod.SendToGuruOwlDialog()
+    assert dlg.window_title == "Send to Guru"
+    assert dlg._pair_btn.text == "Pair with Guru…"
+    assert "confirm in Guru." in dlg._pair_hint.text
+    assert "GuruOwl" not in dlg._pair_hint.text
+    assert "GuruOwl account" in dlg._account_label.text
+
+    unconfirmed = DesktopCredentials(
+        desktop_token="tok-unconfirmed",
+        account_label="j***@gmail.com",
+        account_confirmed=False,
+    )
+    dlg._creds = unconfirmed
+    dlg._show_awaiting_account_confirm()
+    assert "Is this your GuruOwl account?" in dlg._confirm_label.text
+
+    dlg._creds = DesktopCredentials(
+        desktop_token="tok-confirmed",
+        account_label="j***@gmail.com",
+        account_confirmed=True,
+    )
+    dlg._on_send()
+    assert warning_calls[-1] == "Select at least one deck."
+    assert alerts[-1] == ("warning", "Select at least one deck.", "Send to Guru")
+
+    dlg._on_unlink_done(DesktopApiError(500, "boom"), local_cleared=True)
+    assert "Open Guru → Settings → Linked computers on your iPhone" in warning_calls[-1]
+    assert "Open GuruOwl" not in warning_calls[-1]
+    assert alerts[-1][2] == "Send to Guru"
+
+
+def test_anki_entry_registers_send_to_guru_menu_and_titles(
+    dialog_harness, monkeypatch
+):
+    _ui_mod, _store, info_calls, _warning_calls = dialog_harness
+    alerts = sys.modules["aqt.utils"]._alert_calls
+    aqt_mod = sys.modules["aqt"]
+    added_actions: list = []
+    fake_mw = types.SimpleNamespace(
+        form=types.SimpleNamespace(
+            menuTools=types.SimpleNamespace(addAction=added_actions.append)
+        ),
+        col=None,
+    )
+    aqt_mod.mw = fake_mw
+
+    sys.modules.pop("flashcard_guru_remote._anki_entry", None)
+    try:
+        entry_mod = importlib.import_module("flashcard_guru_remote._anki_entry")
+        monkeypatch.setattr(entry_mod, "_menu_action", None)
+        monkeypatch.setattr(entry_mod, "_send_menu_action", None)
+        entry_mod._on_main_window_did_init()
+
+        labels = [act.text for act in added_actions]
+        assert labels == [
+            "Connect Phone (Flashcard Guru Remote)…",
+            "Send to Guru…",
+        ]
+
+        monkeypatch.setattr(entry_mod, "_send_feature_available", lambda: False)
+        monkeypatch.setattr(entry_mod, "detect_anki_version", lambda: "2.1.66")
+        entry_mod._show_send_dialog()
+        assert "Send to Guru needs Anki 23.10 or newer." in info_calls[-1]
+        assert "Send to GuruOwl" not in info_calls[-1]
+        assert alerts[-1][2] == "Send to Guru"
+    finally:
+        sys.modules.pop("flashcard_guru_remote._anki_entry", None)

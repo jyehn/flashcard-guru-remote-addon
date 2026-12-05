@@ -45,7 +45,7 @@ class RemoteConfig:
     port: int = DEFAULT_PORT
     bound_interface: str | None = None
     paired_devices: list[PairedDevice] = field(default_factory=list)
-    # Optional override for Send to GuruOwl (also overridable via GURUOWL_BASE_URL).
+    # Optional override for Send to Guru (also overridable via GURUOWL_BASE_URL).
     guruowl_base_url: str | None = None
 
     # ------------------------------------------------------------------

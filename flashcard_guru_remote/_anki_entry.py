@@ -4,7 +4,7 @@ Registers gui_hooks that:
   - start the WebSocket server on profile_did_open
   - stop it on profile_will_close
   - add a `Tools → Connect Phone` menu entry that opens the pairing dialog
-  - add a `Tools → Send to GuruOwl…` menu entry (Anki 23.10+)
+  - add a `Tools → Send to Guru…` menu entry (Anki 23.10+)
 """
 from __future__ import annotations
 
@@ -80,7 +80,7 @@ def _detect_host_name() -> str:
 
 
 def _on_main_window_did_init() -> None:
-    """Add `Tools` menu entries for phone remote + Send to GuruOwl."""
+    """Add `Tools` menu entries for phone remote + Send to Guru."""
     global _menu_action, _send_menu_action
     if _menu_action is None:
         action = QAction("Connect Phone (Flashcard Guru Remote)…", mw)
@@ -89,7 +89,7 @@ def _on_main_window_did_init() -> None:
         _menu_action = action
 
     if _send_menu_action is None:
-        send_action = QAction("Send to GuruOwl…", mw)
+        send_action = QAction("Send to Guru…", mw)
         send_action.triggered.connect(_show_send_dialog)
         mw.form.menuTools.addAction(send_action)
         _send_menu_action = send_action
@@ -104,15 +104,15 @@ def _send_feature_available() -> bool:
 def _show_send_dialog() -> None:
     if not _send_feature_available():
         showInfo(
-            "Send to GuruOwl needs Anki 23.10 or newer.\n\n"
+            "Send to Guru needs Anki 23.10 or newer.\n\n"
             f"This Anki reports version {detect_anki_version()}.",
-            title="Send to GuruOwl",
+            title="Send to Guru",
         )
         return
     if mw is None or mw.col is None:
         showWarning(
             "Open a profile first.",
-            title="Send to GuruOwl",
+            title="Send to Guru",
         )
         return
 

@@ -1,4 +1,4 @@
-"""`Tools → Send to GuruOwl…` dialog (RFC-024 §5).
+"""`Tools → Send to Guru…` dialog (RFC-024 §5).
 
 Imports ``aqt.qt`` at module level — only load inside Anki Desktop.
 """
@@ -125,7 +125,7 @@ class SendToGuruOwlDialog(QDialog):
 
     def __init__(self, parent=None):
         super().__init__(parent or mw)
-        self.setWindowTitle("Send to GuruOwl")
+        self.setWindowTitle("Send to Guru")
         self.setMinimumWidth(480)
         self.setMinimumHeight(520)
 
@@ -171,7 +171,7 @@ class SendToGuruOwlDialog(QDialog):
         layout.addWidget(self._code_label)
 
         self._pair_hint = QLabel(
-            "Scan with your iPhone camera, then confirm in GuruOwl."
+            "Scan with your iPhone camera, then confirm in Guru."
         )
         self._pair_hint.setWordWrap(True)
         self._pair_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -209,7 +209,7 @@ class SendToGuruOwlDialog(QDialog):
 
         pair_row = QHBoxLayout()
         pair_row.addStretch()
-        self._pair_btn = QPushButton("Pair with GuruOwl…")
+        self._pair_btn = QPushButton("Pair with Guru…")
         self._pair_btn.clicked.connect(self._start_pairing)
         pair_row.addWidget(self._pair_btn)
         self._unlink_btn = QPushButton("Unlink this computer")
@@ -439,28 +439,28 @@ class SendToGuruOwlDialog(QDialog):
                 showWarning(
                     "Removed credentials from this computer, but could not reach "
                     f"GuruOwl ({_user_message_for_error(err)}).\n\n"
-                    "Open GuruOwl → Settings → Linked computers on your iPhone to "
+                    "Open Guru → Settings → Linked computers on your iPhone to "
                     "confirm this computer is removed.",
-                    title="Send to GuruOwl",
+                    title="Send to Guru",
                 )
             else:
                 showWarning(
                     "Could not remove local credentials from this computer, and could "
                     f"not reach GuruOwl ({_user_message_for_error(err)}).\n\n"
                     f"Try unlinking again or delete {self._store.path} manually.",
-                    title="Send to GuruOwl",
+                    title="Send to Guru",
                 )
             return
         if not local_cleared:
             showWarning(
                 "Unlinked on GuruOwl, but could not remove local credentials from "
                 f"this computer ({self._store.path}).",
-                title="Send to GuruOwl",
+                title="Send to Guru",
             )
             return
         showInfo(
             "Unlinked. Pair again and approve on your own iPhone.",
-            title="Send to GuruOwl",
+            title="Send to Guru",
         )
 
     def _start_pairing(self) -> None:
@@ -488,7 +488,7 @@ class SendToGuruOwlDialog(QDialog):
     def _on_pair_start_failed(self, exc: BaseException) -> None:
         self._pair_btn.setEnabled(True)
         self._show_unpaired()
-        showWarning(_user_message_for_error(exc), title="Send to GuruOwl")
+        showWarning(_user_message_for_error(exc), title="Send to Guru")
 
     def _on_pair_started(self, link: LinkStart) -> None:
         self._link = link
@@ -559,7 +559,7 @@ class SendToGuruOwlDialog(QDialog):
         ):
             self._stop_poll()
             self._show_unpaired()
-            showWarning("Pairing timed out. Start again.", title="Send to GuruOwl")
+            showWarning("Pairing timed out. Start again.", title="Send to Guru")
             return
 
         link = self._link
@@ -591,7 +591,7 @@ class SendToGuruOwlDialog(QDialog):
     def _on_poll_expired(self) -> None:
         self._stop_poll()
         self._show_unpaired()
-        showWarning("This pairing code has expired.", title="Send to GuruOwl")
+        showWarning("This pairing code has expired.", title="Send to Guru")
 
     def _on_poll_approved(self, creds: DesktopCredentials) -> None:
         self._stop_poll()
@@ -615,13 +615,13 @@ class SendToGuruOwlDialog(QDialog):
                 showWarning(
                     "Could not remove local credentials from this computer "
                     f"({self._store.path}).",
-                    title="Send to GuruOwl",
+                    title="Send to Guru",
                 )
                 return
             self._show_unpaired()
             showInfo(
                 "This computer was unlinked.",
-                title="Send to GuruOwl",
+                title="Send to Guru",
             )
             return
 
@@ -662,28 +662,28 @@ class SendToGuruOwlDialog(QDialog):
                 showWarning(
                     "Removed local credentials from this computer, but could not revoke "
                     f"the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
-                    "Open GuruOwl → Settings → Linked computers on your iPhone to "
+                    "Open Guru → Settings → Linked computers on your iPhone to "
                     "confirm this computer is removed.",
-                    title="Send to GuruOwl",
+                    title="Send to Guru",
                 )
             else:
                 showWarning(
                     "Could not remove local credentials from this computer, and could "
                     f"not revoke the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
                     f"Try unlinking again or delete {self._store.path} manually.",
-                    title="Send to GuruOwl",
+                    title="Send to Guru",
                 )
             return
         if not local_cleared:
             showWarning(
                 "Revoked the link on GuruOwl, but could not remove local credentials "
                 f"from this computer ({self._store.path}).",
-                title="Send to GuruOwl",
+                title="Send to Guru",
             )
             return
         showInfo(
             "This computer was unlinked.",
-            title="Send to GuruOwl",
+            title="Send to Guru",
         )
 
     # ------------------------------------------------------------------
@@ -729,14 +729,14 @@ class SendToGuruOwlDialog(QDialog):
         except AccountNotConfirmed as exc:
             if self._creds is not None and not self._creds.account_confirmed:
                 self._show_awaiting_account_confirm()
-            showWarning(str(exc), title="Send to GuruOwl")
+            showWarning(str(exc), title="Send to Guru")
             return
         selected = self._selected_decks()
         if not selected:
-            showWarning("Select at least one deck.", title="Send to GuruOwl")
+            showWarning("Select at least one deck.", title="Send to Guru")
             return
         if mw is None or mw.col is None:
-            showWarning("Open a profile first.", title="Send to GuruOwl")
+            showWarning("Open a profile first.", title="Send to Guru")
             return
 
         self._busy = True
@@ -831,7 +831,7 @@ class SendToGuruOwlDialog(QDialog):
 
                 msg = (
                     f"Sent {sent} deck{'s' if sent != 1 else ''}. "
-                    "Open GuruOwl on your iPhone to import them."
+                    "Open Guru on your iPhone to import them."
                 )
                 self._run_on_main(lambda: self._on_send_done(True, msg))
             except Exception as exc:  # noqa: BLE001
@@ -944,9 +944,9 @@ class SendToGuruOwlDialog(QDialog):
         else:
             self._send_btn.setEnabled(True)
         if ok:
-            showInfo(message, title="Send to GuruOwl")
+            showInfo(message, title="Send to Guru")
         else:
-            showWarning(message, title="Send to GuruOwl")
+            showWarning(message, title="Send to Guru")
             if self._creds is None:
                 self._show_unpaired()
 

@@ -12,7 +12,7 @@ A free Anki desktop add-on that pairs with the [Guru](https://guruowl.com/app/) 
 Two features share this add-on:
 
 1. **Anki Remote** — turn your iPhone into a wireless review remote over LAN (supports cheap 8BitDo controllers bridged through your phone — test with the [Anki Remote Tester](https://guruowl.com/anki-remote-tester))
-2. **Send to GuruOwl** — export decks from Anki Desktop and open them on your iPhone
+2. **Send to Guru** — export decks from Anki Desktop and open them on your iPhone
 
 > **Companion app required.** This add-on does nothing on its own — install the [Guru](https://apps.apple.com/app/id6757980593) iOS app ([learn more](https://guruowl.com/app/)) to use either feature.
 
@@ -39,16 +39,16 @@ Anki, or `open -a Anki dist/flashcard-guru-remote-<version>.ankiaddon`.
 
 Requires Anki Desktop **2.1.55+**. LAN only; no cloud.
 
-## Use — Send to GuruOwl
+## Use — Send to Guru
 
 Requires **Anki 23.10 or newer**. On older Anki, the menu item explains that an upgrade is needed.
 
-1. In Anki: `Tools → Send to GuruOwl…`
-2. First time: scan the QR code (or type the 8-character code) with your iPhone, then confirm the link in GuruOwl
+1. In Anki: `Tools → Send to Guru…`
+2. First time: scan the QR code (or type the 8-character code) with your iPhone, then confirm the link in Guru
 3. Select one or more top-level decks → **Send**
-4. On your iPhone, open GuruOwl — a banner appears when the package is ready to import
+4. On your iPhone, open Guru — a banner appears when the package is ready to import
 
-**Unlink this computer** in the dialog only deletes the local token. Also remove the Mac under GuruOwl → Settings → Linked computers.
+**Unlink this computer** in the dialog only deletes the local token. Also remove the Mac under Guru → Settings → Linked computers.
 
 ### Privacy
 
@@ -118,5 +118,5 @@ LGPL-3.0-or-later. See `LICENSE`. The companion iOS app (Guru) is closed-source;
 ## Requirements
 
 - Anki Desktop **2.1.55+** for Anki Remote (Qt6 builds recommended)
-- Anki Desktop **23.10+** for Send to GuruOwl
+- Anki Desktop **23.10+** for Send to Guru
 - macOS (officially supported); Windows works but is not actively QA'd

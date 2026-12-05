@@ -80,7 +80,7 @@ def parse_anki_version_tuple(version: str) -> tuple[int, ...]:
 
 
 def anki_supports_send_to_guruowl(version: str) -> bool:
-    """Send to GuruOwl requires Anki 23.10+ (export + QueryOp APIs)."""
+    """Send to Guru requires Anki 23.10+ (export + QueryOp APIs)."""
     tup = parse_anki_version_tuple(version)
     if not tup:
         return False

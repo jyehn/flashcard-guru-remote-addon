@@ -2,11 +2,11 @@
 
 ## 0.2.0 (2026-12-04)
 
-**Send to GuruOwl** (RFC-024 Phase 1), rebased onto 0.1.7 (Guru branding and
+**Send to Guru** (RFC-024 Phase 1), rebased onto 0.1.7 (Guru branding and
 `guruowl.com` links): export selected top-level decks from Anki Desktop and
 deliver them to your iPhone via GuruOwl's desktop bridge.
 
-- New menu: `Tools → Send to GuruOwl…` (Anki 23.10+; older Anki shows an
+- New menu: `Tools → Send to Guru…` (Anki 23.10+; older Anki shows an
   upgrade message when opened)
 - Device pairing: QR + 8-character code, polled until the phone confirms,
   followed by account-label confirmation on desktop before upload
