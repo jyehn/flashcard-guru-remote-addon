@@ -128,6 +128,44 @@ def test_reject_linked_account_calls_server_revoke_and_clears(tmp_path: Path):
     assert store.load() is None
 
 
+def test_reject_linked_account_preserves_newly_paired_token(tmp_path: Path):
+    store = TokenStore(str(tmp_path))
+    old_creds = DesktopCredentials(
+        desktop_token="tok-old",
+        account_label="jam1@gmail.com",
+        account_confirmed=True,
+    )
+    fresh_creds = DesktopCredentials(
+        desktop_token="tok-fresh",
+        account_label="jam2@gmail.com",
+        account_confirmed=False,
+    )
+
+    # Case 1: user completes a new pairing while old revoke succeeds -> keep fresh token.
+    store.save(old_creds)
+
+    def revoke_and_repair(_tok: str) -> None:
+        store.save(fresh_creds)
+
+    reject_linked_account(store, old_creds, revoke_fn=revoke_and_repair)
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.desktop_token == "tok-fresh"
+
+    # Case 2: user completes a new pairing while old revoke fails -> still keep fresh token.
+    store.save(old_creds)
+
+    def revoke_fail_after_repair(_tok: str) -> None:
+        store.save(fresh_creds)
+        raise RuntimeError("offline")
+
+    with pytest.raises(RuntimeError, match="offline"):
+        reject_linked_account(store, old_creds, revoke_fn=revoke_fail_after_repair)
+    loaded2 = store.load()
+    assert loaded2 is not None
+    assert loaded2.desktop_token == "tok-fresh"
+
+
 def test_confirm_linked_account_persists(tmp_path: Path):
     store = TokenStore(str(tmp_path))
     creds = DesktopCredentials(

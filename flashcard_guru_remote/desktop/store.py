@@ -102,6 +102,16 @@ class TokenStore:
             # Best-effort — leave orphaned file rather than crash unlink UI.
             return
 
+    def clear_if_token(self, expected_token: str) -> bool:
+        """Clear stored credentials only when they still match ``expected_token``."""
+        if not expected_token:
+            return False
+        current = self.load()
+        if current is None or current.desktop_token != expected_token:
+            return False
+        self.clear()
+        return True
+
 
 def require_confirmed_credentials(
     creds: DesktopCredentials | None,
@@ -144,7 +154,10 @@ def reject_linked_account(
                 if not exc.is_unauthorized and not exc.is_gone:
                     raise
     finally:
-        store.clear()
+        if token:
+            store.clear_if_token(token)
+        elif creds is None:
+            store.clear()
 
 
 def get_or_create_collection_key(profile: MutableMapping[str, Any]) -> str:

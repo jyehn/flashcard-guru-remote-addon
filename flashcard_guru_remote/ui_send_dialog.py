@@ -381,7 +381,10 @@ class SendToGuruOwlDialog(QDialog):
     def _on_confirm_no(self) -> None:
         creds = self._creds or self._store.load()
         self._creds = None
-        self._store.clear()
+        if creds and creds.desktop_token:
+            self._store.clear_if_token(creds.desktop_token)
+        else:
+            self._store.clear()
         self._confirm_yes_btn.setEnabled(False)
         self._confirm_no_btn.setEnabled(False)
         self._status_label.setText("Unlinking…")
@@ -403,7 +406,8 @@ class SendToGuruOwlDialog(QDialog):
     def _on_confirm_no_done(self, err: BaseException | None) -> None:
         self._confirm_yes_btn.setEnabled(True)
         self._confirm_no_btn.setEnabled(True)
-        self._show_unpaired()
+        if self._creds is None and self._link is None:
+            self._show_unpaired()
         if err is not None:
             showWarning(
                 "Removed credentials from this computer, but could not reach "
@@ -559,21 +563,51 @@ class SendToGuruOwlDialog(QDialog):
 
     def _unlink(self) -> None:
         creds = self._creds or self._store.load()
-        self._store.clear()
         self._creds = None
-        self._show_unpaired()
         if creds and creds.desktop_token:
-            def work() -> None:
-                try:
-                    reject_linked_account(
-                        self._store,
-                        creds,
-                        revoke_fn=DesktopPairingClient(_base_url()).unlink,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    log.warning("Server unlink request failed: %s", exc)
+            self._store.clear_if_token(creds.desktop_token)
+        else:
+            self._store.clear()
+        if not creds or not creds.desktop_token:
+            self._show_unpaired()
+            showInfo(
+                "This computer was unlinked.",
+                title="Send to GuruOwl",
+            )
+            return
 
-            threading.Thread(target=work, daemon=True).start()
+        self._unlink_btn.setEnabled(False)
+        self._send_btn.setEnabled(False)
+        self._status_label.setText("Unlinking…")
+
+        def work() -> None:
+            err: BaseException | None = None
+            try:
+                reject_linked_account(
+                    self._store,
+                    creds,
+                    revoke_fn=DesktopPairingClient(_base_url()).unlink,
+                )
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+            self._run_on_main(lambda: self._on_unlink_done(err))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_unlink_done(self, err: BaseException | None) -> None:
+        self._unlink_btn.setEnabled(True)
+        if self._creds is None and self._link is None:
+            self._show_unpaired()
+        if err is not None:
+            log.warning("Server unlink request failed: %s", err)
+            showWarning(
+                "Removed local credentials from this computer, but could not revoke "
+                f"the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
+                "Open GuruOwl → Settings → Linked computers on your iPhone to "
+                "confirm this computer is removed.",
+                title="Send to GuruOwl",
+            )
+            return
         showInfo(
             "This computer was unlinked.",
             title="Send to GuruOwl",
