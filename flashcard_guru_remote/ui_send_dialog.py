@@ -136,6 +136,7 @@ class SendToGuruOwlDialog(QDialog):
         self._poll_started_at: float | None = None
         self._cancel_upload = threading.Event()
         self._busy = False
+        self._unlink_local_cleared = True
         self._decks: list[TopLevelDeck] = []
 
         self._build_ui()
@@ -378,42 +379,94 @@ class SendToGuruOwlDialog(QDialog):
         self._creds = confirm_linked_account(self._store, self._creds)
         self._show_paired()
 
+    def _is_local_cleared(self, expected_token: str, cleared: bool) -> bool:
+        if cleared:
+            return True
+        if not os.path.exists(self._store.path):
+            return True
+        remaining = self._store.load()
+        if (
+            expected_token
+            and remaining is not None
+            and remaining.desktop_token != expected_token
+        ):
+            return True
+        return False
+
     def _on_confirm_no(self) -> None:
         creds = self._creds or self._store.load()
         self._creds = None
-        if creds and creds.desktop_token:
-            self._store.clear_if_token(creds.desktop_token)
-        else:
-            self._store.clear()
+        token = creds.desktop_token if creds and creds.desktop_token else ""
+        cleared_before = (
+            self._store.clear_if_token(token) if token else self._store.clear()
+        )
         self._confirm_yes_btn.setEnabled(False)
         self._confirm_no_btn.setEnabled(False)
         self._status_label.setText("Unlinking…")
 
         def work() -> None:
             err: BaseException | None = None
+            cleared_after = False
             try:
-                reject_linked_account(
+                cleared_after = reject_linked_account(
                     self._store,
                     creds,
                     revoke_fn=DesktopPairingClient(_base_url()).unlink,
                 )
             except Exception as exc:  # noqa: BLE001
                 err = exc
+            self._unlink_local_cleared = self._is_local_cleared(
+                token, cleared_before or cleared_after
+            )
             self._run_on_main(lambda: self._on_confirm_no_done(err))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_confirm_no_done(self, err: BaseException | None) -> None:
+    def _finish_unlink_ui(self, cleared: bool) -> None:
+        if self._creds is not None or self._link is not None:
+            return
+        if not cleared:
+            self._creds = self._store.load()
+            if self._creds is not None:
+                if self._creds.account_confirmed:
+                    self._show_paired()
+                else:
+                    self._show_awaiting_account_confirm()
+                return
+        self._show_unpaired()
+
+    def _on_confirm_no_done(
+        self, err: BaseException | None, local_cleared: bool | None = None
+    ) -> None:
         self._confirm_yes_btn.setEnabled(True)
         self._confirm_no_btn.setEnabled(True)
-        if self._creds is None and self._link is None:
-            self._show_unpaired()
+        cleared = (
+            self._unlink_local_cleared
+            if local_cleared is None
+            else local_cleared
+        )
+        self._finish_unlink_ui(cleared)
         if err is not None:
+            if cleared:
+                showWarning(
+                    "Removed credentials from this computer, but could not reach "
+                    f"GuruOwl ({_user_message_for_error(err)}).\n\n"
+                    "Open GuruOwl → Settings → Linked computers on your iPhone to "
+                    "confirm this computer is removed.",
+                    title="Send to GuruOwl",
+                )
+            else:
+                showWarning(
+                    "Could not remove local credentials from this computer, and could "
+                    f"not reach GuruOwl ({_user_message_for_error(err)}).\n\n"
+                    f"Try unlinking again or remove {self._store.path} manually.",
+                    title="Send to GuruOwl",
+                )
+            return
+        if not cleared:
             showWarning(
-                "Removed credentials from this computer, but could not reach "
-                f"GuruOwl ({_user_message_for_error(err)}).\n\n"
-                "Open GuruOwl → Settings → Linked computers on your iPhone to "
-                "confirm this computer is removed.",
+                "Unlinked on GuruOwl, but could not remove local credentials from "
+                f"this computer ({self._store.path}).",
                 title="Send to GuruOwl",
             )
             return
@@ -564,11 +617,19 @@ class SendToGuruOwlDialog(QDialog):
     def _unlink(self) -> None:
         creds = self._creds or self._store.load()
         self._creds = None
-        if creds and creds.desktop_token:
-            self._store.clear_if_token(creds.desktop_token)
-        else:
-            self._store.clear()
-        if not creds or not creds.desktop_token:
+        token = creds.desktop_token if creds and creds.desktop_token else ""
+        cleared_before = (
+            self._store.clear_if_token(token) if token else self._store.clear()
+        )
+        if not token:
+            if not self._is_local_cleared("", cleared_before):
+                self._creds = self._store.load()
+                showWarning(
+                    "Could not remove local credentials from this computer "
+                    f"({self._store.path}).",
+                    title="Send to GuruOwl",
+                )
+                return
             self._show_unpaired()
             showInfo(
                 "This computer was unlinked.",
@@ -582,29 +643,54 @@ class SendToGuruOwlDialog(QDialog):
 
         def work() -> None:
             err: BaseException | None = None
+            cleared_after = False
             try:
-                reject_linked_account(
+                cleared_after = reject_linked_account(
                     self._store,
                     creds,
                     revoke_fn=DesktopPairingClient(_base_url()).unlink,
                 )
             except Exception as exc:  # noqa: BLE001
                 err = exc
+            self._unlink_local_cleared = self._is_local_cleared(
+                token, cleared_before or cleared_after
+            )
             self._run_on_main(lambda: self._on_unlink_done(err))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_unlink_done(self, err: BaseException | None) -> None:
+    def _on_unlink_done(
+        self, err: BaseException | None, local_cleared: bool | None = None
+    ) -> None:
         self._unlink_btn.setEnabled(True)
-        if self._creds is None and self._link is None:
-            self._show_unpaired()
+        cleared = (
+            self._unlink_local_cleared
+            if local_cleared is None
+            else local_cleared
+        )
+        self._finish_unlink_ui(cleared)
         if err is not None:
             log.warning("Server unlink request failed: %s", err)
+            if cleared:
+                showWarning(
+                    "Removed local credentials from this computer, but could not revoke "
+                    f"the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
+                    "Open GuruOwl → Settings → Linked computers on your iPhone to "
+                    "confirm this computer is removed.",
+                    title="Send to GuruOwl",
+                )
+            else:
+                showWarning(
+                    "Could not remove local credentials from this computer, and could "
+                    f"not revoke the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
+                    f"Try unlinking again or remove {self._store.path} manually.",
+                    title="Send to GuruOwl",
+                )
+            return
+        if not cleared:
             showWarning(
-                "Removed local credentials from this computer, but could not revoke "
-                f"the link on GuruOwl ({_user_message_for_error(err)}).\n\n"
-                "Open GuruOwl → Settings → Linked computers on your iPhone to "
-                "confirm this computer is removed.",
+                "Revoked the link on GuruOwl, but could not remove local credentials "
+                f"from this computer ({self._store.path}).",
                 title="Send to GuruOwl",
             )
             return

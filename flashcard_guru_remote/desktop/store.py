@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, MutableMapping
@@ -60,6 +61,9 @@ class DesktopCredentials:
 # Typing alias without importing Mapping (keep runtime light).
 MappingLike = Any
 
+# Serialize store reads/writes/compare-and-delete within the same Anki process.
+_STORE_LOCK = threading.Lock()
+
 
 class TokenStore:
     """Read/write the desktop token under the add-on's ``user_files/``.
@@ -75,7 +79,7 @@ class TokenStore:
     def path(self) -> str:
         return self._path
 
-    def load(self) -> DesktopCredentials | None:
+    def _load_unlocked(self) -> DesktopCredentials | None:
         if not os.path.isfile(self._path):
             return None
         try:
@@ -85,7 +89,7 @@ class TokenStore:
         except (OSError, ValueError, TypeError, json.JSONDecodeError):
             return None
 
-    def save(self, creds: DesktopCredentials) -> None:
+    def _save_unlocked(self, creds: DesktopCredentials) -> None:
         os.makedirs(self._dir, exist_ok=True)
         tmp = self._path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as fh:
@@ -93,24 +97,38 @@ class TokenStore:
             fh.write("\n")
         os.replace(tmp, self._path)
 
-    def clear(self) -> None:
+    def _clear_unlocked(self) -> bool:
         try:
             os.remove(self._path)
+            return True
         except FileNotFoundError:
-            return
+            return False
         except OSError:
-            # Best-effort — leave orphaned file rather than crash unlink UI.
-            return
+            # Best-effort — report failure rather than crash unlink UI.
+            return False
+
+    def load(self) -> DesktopCredentials | None:
+        with _STORE_LOCK:
+            return self._load_unlocked()
+
+    def save(self, creds: DesktopCredentials) -> None:
+        with _STORE_LOCK:
+            self._save_unlocked(creds)
+
+    def clear(self) -> bool:
+        """Remove stored credentials if present; return True iff removed."""
+        with _STORE_LOCK:
+            return self._clear_unlocked()
 
     def clear_if_token(self, expected_token: str) -> bool:
         """Clear stored credentials only when they still match ``expected_token``."""
         if not expected_token:
             return False
-        current = self.load()
-        if current is None or current.desktop_token != expected_token:
-            return False
-        self.clear()
-        return True
+        with _STORE_LOCK:
+            current = self._load_unlocked()
+            if current is None or current.desktop_token != expected_token:
+                return False
+            return self._clear_unlocked()
 
 
 def require_confirmed_credentials(
@@ -141,10 +159,11 @@ def reject_linked_account(
     creds: DesktopCredentials | None = None,
     *,
     revoke_fn: Callable[[str], None] | None = None,
-) -> None:
+) -> bool:
     """Revoke the desktop token on the server (when given) and clear local store."""
     target = creds if creds is not None else store.load()
     token = target.desktop_token if target is not None else ""
+    cleared = False
     try:
         if revoke_fn is not None and token:
             try:
@@ -155,9 +174,10 @@ def reject_linked_account(
                     raise
     finally:
         if token:
-            store.clear_if_token(token)
+            cleared = store.clear_if_token(token)
         elif creds is None:
-            store.clear()
+            cleared = store.clear()
+    return cleared
 
 
 def get_or_create_collection_key(profile: MutableMapping[str, Any]) -> str:

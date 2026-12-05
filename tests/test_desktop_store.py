@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -188,3 +190,73 @@ def test_collection_key_stable():
     assert k1 == k2
     assert profile[COLLECTION_KEY_PROFILE_FIELD] == k1
     assert len(k1) == 36  # uuid4 string
+
+
+def test_clear_returns_true_only_when_file_removed(tmp_path: Path, monkeypatch):
+    store = TokenStore(str(tmp_path))
+    assert store.clear() is False
+
+    creds = DesktopCredentials(desktop_token="tok-rm", account_confirmed=True)
+    store.save(creds)
+    assert store.clear() is True
+    assert store.load() is None
+    assert store.clear() is False
+
+    store.save(creds)
+
+    def _deny(_path: str) -> None:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr("flashcard_guru_remote.desktop.store.os.remove", _deny)
+    assert store.clear() is False
+    assert store.clear_if_token("tok-rm") is False
+    assert store.load() is not None
+
+
+def test_clear_if_token_does_not_clobber_concurrent_save(
+    tmp_path: Path, monkeypatch
+):
+    """Codex race: background reads old token, new pairing saves, background clears."""
+    store = TokenStore(str(tmp_path))
+    old_creds = DesktopCredentials(
+        desktop_token="tok-old",
+        account_label="old@example.com",
+        account_confirmed=True,
+    )
+    fresh_creds = DesktopCredentials(
+        desktop_token="tok-fresh",
+        account_label="new@example.com",
+        account_confirmed=False,
+    )
+    store.save(old_creds)
+
+    read_old = threading.Event()
+    orig_from_dict = DesktopCredentials.from_dict
+
+    def slowed_from_dict(cls, data):
+        parsed = orig_from_dict(data)
+        if parsed.desktop_token == "tok-old":
+            read_old.set()
+            time.sleep(0.05)
+        return parsed
+
+    monkeypatch.setattr(
+        DesktopCredentials, "from_dict", classmethod(slowed_from_dict)
+    )
+
+    cleared: list[bool] = []
+    t_clear = threading.Thread(
+        target=lambda: cleared.append(store.clear_if_token("tok-old"))
+    )
+    t_save = threading.Thread(target=lambda: store.save(fresh_creds))
+
+    t_clear.start()
+    assert read_old.wait(timeout=2)
+    t_save.start()
+    t_clear.join(timeout=5)
+    t_save.join(timeout=5)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.desktop_token == "tok-fresh"
+    assert cleared == [True]

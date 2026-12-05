@@ -318,3 +318,107 @@ def test_unlink_in_flight_does_not_wipe_freshly_paired_credentials(
     assert dlg._creds.desktop_token == "tok-fresh"
     assert info_calls == []
     assert len(warning_calls) == 1
+
+
+def test_unlink_warns_truthfully_when_local_clear_and_server_unlink_both_fail(
+    dialog_harness, monkeypatch
+):
+    ui_mod, store, info_calls, warning_calls = dialog_harness
+    old_creds = DesktopCredentials(
+        desktop_token="tok-old",
+        account_label="jam@gmail.com",
+        account_confirmed=True,
+    )
+    done = threading.Event()
+
+    class FailingClient:
+        def __init__(self, _base: str) -> None:
+            pass
+
+        def unlink(self, _token: str) -> None:
+            raise DesktopApiError(500, "server down")
+
+    ui_mod.DesktopPairingClient = FailingClient
+    dlg = ui_mod.SendToGuruOwlDialog()
+    store.save(old_creds)
+    dlg._creds = old_creds
+    dlg._show_paired()
+
+    monkeypatch.setattr(
+        "flashcard_guru_remote.desktop.store.os.remove",
+        lambda _p: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+
+    orig_done = getattr(dlg, "_on_unlink_done")
+
+    def wrapped_done(err):
+        try:
+            orig_done(err)
+        finally:
+            done.set()
+
+    dlg._on_unlink_done = wrapped_done
+    dlg._unlink()
+    assert done.wait(timeout=5)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.desktop_token == "tok-old"
+    assert info_calls == []
+    assert len(warning_calls) == 1
+    msg_lower = warning_calls[0].lower()
+    assert "server down" in msg_lower
+    assert "removed local credentials" not in msg_lower
+    assert "could not remove local credentials" in msg_lower
+
+
+def test_confirm_no_warns_truthfully_when_local_clear_and_server_unlink_both_fail(
+    dialog_harness, monkeypatch
+):
+    ui_mod, store, info_calls, warning_calls = dialog_harness
+    old_creds = DesktopCredentials(
+        desktop_token="tok-old",
+        account_label="jam@gmail.com",
+        account_confirmed=False,
+    )
+    done = threading.Event()
+
+    class FailingClient:
+        def __init__(self, _base: str) -> None:
+            pass
+
+        def unlink(self, _token: str) -> None:
+            raise DesktopApiError(500, "server down")
+
+    ui_mod.DesktopPairingClient = FailingClient
+    dlg = ui_mod.SendToGuruOwlDialog()
+    store.save(old_creds)
+    dlg._creds = old_creds
+    dlg._show_awaiting_account_confirm()
+
+    monkeypatch.setattr(
+        "flashcard_guru_remote.desktop.store.os.remove",
+        lambda _p: (_ for _ in ()).throw(PermissionError("denied")),
+    )
+
+    orig_done = getattr(dlg, "_on_confirm_no_done")
+
+    def wrapped_done(err):
+        try:
+            orig_done(err)
+        finally:
+            done.set()
+
+    dlg._on_confirm_no_done = wrapped_done
+    dlg._on_confirm_no()
+    assert done.wait(timeout=5)
+
+    loaded = store.load()
+    assert loaded is not None
+    assert loaded.desktop_token == "tok-old"
+    assert info_calls == []
+    assert len(warning_calls) == 1
+    msg_lower = warning_calls[0].lower()
+    assert "server down" in msg_lower
+    assert "removed credentials" not in msg_lower
+    assert "could not remove local credentials" in msg_lower
